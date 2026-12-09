@@ -1,3 +1,6 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 #include "system.h"
 #include "media.h"
 #include "package.h"
@@ -77,6 +80,7 @@ void System::loadSettings() {
   if (!safeMode && sdAdded && sdAuto) connectSd();
   light = safeMode ? false : hal.load("light2", 1);
   gradient = hal.load("grad", 0);
+  scrollMode = hal.load("scrollMode", 1);
   if (!hal.read("~wall", wall)) wall.clear();
   // Разгон применяется с защитой: если плата зависла в первые 10 секунд, частота сбрасывается
   limitMa = hal.load("limitMa", 0);
@@ -160,6 +164,7 @@ void System::persist() {
   }
   hal.save("light2", light);
   hal.save("grad", gradient);
+  hal.save("scrollMode", scrollMode);
   hal.save("portrait", portrait);
 }
 
@@ -170,6 +175,7 @@ void System::reboot(bool safe) {
 }
 
 void System::poll() {
+  hal.streamPump();
   int x = 0, y = 0;
   bool t = hal.touch(x, y);
   // Сон подсветки: первое касание только будит
@@ -210,7 +216,7 @@ void System::poll() {
     if (ocFrom_ && hal.millis() - ocFrom_ >= 10000) { ocFrom_ = 0; hal.save("mhzTry", 0); }
     if (guarded_ && hal.millis() - guardFrom_ >= 10000) { guarded_ = false; hal.save("guard", 0); }
     if (componentsOn_ && screen == DESKTOP && !safeMode) signalComponents(MOF_TICK);
-    if (screen == DESKTOP && active_ >= 0 && menu_ == CLOSED && !asker_) apps_[active_]->tick(*this, appArea());
+    if (screen == DESKTOP && active_ >= 0 && menu_ == CLOSED && !asker_) drawApp(true);
   }
 }
 
@@ -373,6 +379,7 @@ int System::cellAt(Rect a, int cols, int rows, int x, int y) {
 }
 
 void System::button(Rect r, const char* label, bool on) {
+  touchExtent(r.y + r.h);
   hal.fill(r, on ? ACCENT : theme.surface2, 6);
   std::string s = textCut(label, r.w > 0 ? r.w / 6 : 0);
   hal.text(r.x + (r.w - textLen(s) * 6) / 2, r.y + (r.h - 8) / 2, s.c_str(), on ? WHITE : theme.text);
@@ -381,7 +388,8 @@ void System::button(Rect r, const char* label, bool on) {
 void System::row(Rect a, int i, const char* label, const char* value, bool on) {
   int pad = compact() ? 1 : 3;
   Rect r{a.x + pad + 1, a.y + pad + i * rh(), a.w - 2 * pad - 2, rh() - pad - 1};
-  if (r.y + r.h > a.y + a.h) return;
+  touchExtent(r.y + r.h);
+  if (!scrolling && r.y + r.h > a.y + a.h) return;
   hal.fill(r, theme.surface, 5);
   std::string v(value), s(label);
   int len = textLen(v);
@@ -540,7 +548,7 @@ void System::drawDesk() {
   hal.text(d.x + 5, d.y + (h - 8) / 2, title.c_str(), theme.text);
   button({d.x + d.w - 2 * h - 2, d.y + 1, h - 1, h - 3}, "_");
   button({d.x + d.w - h, d.y + 1, h - 1, h - 3}, "x");
-  apps_[active_]->draw(*this, appArea());
+  drawApp(false);
 }
 
 int System::listed() const {
@@ -733,7 +741,7 @@ static const uint16_t BLACK = 0, GREEN = rgb(134, 239, 172), GREY = rgb(150, 150
 
 void System::drawRecovery() {
   hal.fill({0, 0, hal.width(), hal.height()}, BLACK, 0);
-  hal.text(4, 6, "MicroOF RECOVERY", WHITE);
+  hal.text(4, 6, "Pi microOS RECOVERY", WHITE);
   const char* t[5] = {"1. Boot system", "2. Safe mode", "3. Console", "4. Reboot", "5. Shutdown"};
   for (int i = 0; i < 5; i++) hal.text(8, 28 + i * 18, t[i], GREEN);
   hal.text(4, hal.height() - 12, "tap a line", GREY);
@@ -747,7 +755,7 @@ void System::recoveryTap(int, int y) {
     case 2:
       screen = CONSOLE;
       console_.clear();
-      console_.push_back("MicroOF console");
+      console_.push_back("Pi microOS console");
       console_.push_back("help, boot, reboot");
       cmd_.clear();
       page_ = 0;
@@ -1040,6 +1048,7 @@ void System::setBrightness(int p) {
 }
 
 void System::progress(Rect r, int p) {
+  touchExtent(r.y + r.h);
   p = p < 0 ? 0 : p > 100 ? 100 : p;
   hal.fill(r, theme.surface, r.h / 2);
   if (r.w * p / 100 > 0) hal.fill({r.x, r.y, r.w * p / 100, r.h}, ACCENT, r.h / 2);
@@ -1048,6 +1057,7 @@ void System::progress(Rect r, int p) {
 // Ползунок: подпись слева, полоса с ручкой, число справа
 static Rect track(Rect r) { return {r.x + 44, r.y + r.h / 2 - 3, r.w - 76 > 8 ? r.w - 76 : 8, 6}; }
 void System::slider(Rect r, const char* label, int p) {
+  touchExtent(r.y + r.h);
   hal.fill(r, theme.surface2, 5);
   hal.text(r.x + 4, r.y + (r.h - 8) / 2, std::string(label).substr(0, 6).c_str(), theme.text);
   Rect t = track(r);
@@ -1065,6 +1075,7 @@ int System::sliderValue(Rect r, int x) {
 }
 
 void System::check(Rect r, const char* label, bool on) {
+  touchExtent(r.y + r.h);
   hal.fill(r, theme.surface2, 5);
   Rect box = {r.x + 4, r.y + r.h / 2 - 6, 12, 12};
   hal.fill(box, on ? ACCENT : theme.muted, 3);
@@ -1078,6 +1089,7 @@ void System::check(Rect r, const char* label, bool on) {
 }
 
 void System::field(Rect r, const char* label, const char* value) {
+  touchExtent(r.y + r.h);
   hal.fill(r, theme.surface2, 5);
   hal.text(r.x + 4, r.y + (r.h - 8) / 2, label, theme.text);
   int w = r.w / 3;
@@ -1154,7 +1166,7 @@ void System::tap(int x, int y) {
   } else if (asker_) {
     keysTap(x, y);
   } else if (full() && menu_ == CLOSED) {
-    if (y >= rh()) apps_[active_]->tap(*this, appArea(), x, y);
+    if (y >= rh()) tapApp(x, y);
     else if (x >= hal.width() - rh()) close(active_);
     else if (x >= hal.width() - 2 * rh() - 2) active_ = -1;
   } else if (slot(0).has(x, y)) {
@@ -1176,12 +1188,101 @@ void System::tap(int x, int y) {
       if (x >= d.x + d.w - rh()) close(active_);
       else if (x >= d.x + d.w - 2 * rh() - 2) active_ = -1;
     } else {
-      apps_[active_]->tap(*this, appArea(), x, y);
+      tapApp(x, y);
     }
   } else {
     deskTap(x, y);
   }
   draw();
+}
+
+// ---------- Прокрутка длинных страниц ----------
+Rect System::scrollArrow(Rect view, bool down) {
+  int s = compact() ? 14 : 18;
+  return {view.x + view.w - s - 2, down ? view.y + view.h - s - 2 : view.y + 2, s, s};
+}
+
+void System::drawApp(bool tick) {
+  App& ap = *apps_[active_];
+  Rect area = appArea();
+  if (!ap.scrollable()) {
+    scrollOwner = -1;
+    if (tick) ap.tick(*this, area); else ap.draw(*this, area);
+    return;
+  }
+  if (scrollOwner != active_ || scrollKey != ap.scrollKey()) {  // другая программа или страница: наверх
+    scrollOwner = active_;
+    scrollKey = ap.scrollKey();
+    scrollY = contentH = 0;
+  }
+  Rect view = area;
+  if (scrollMode == 0) view.h -= rh();  // внизу место под кнопки
+  for (int pass = 0; pass < 2; pass++) {
+    int before = scrollY;
+    int maxS = contentH > view.h ? contentH - view.h : 0;
+    if (scrollY > maxS) scrollY = maxS;
+    if (scrollY < 0) scrollY = 0;
+    Rect virt{view.x, view.y - scrollY, view.w, view.h};
+    extent = 0;
+    scrolling = true;
+    hal.clip(&view);
+    if (tick) ap.tick(*this, virt); else ap.draw(*this, virt);
+    scrolling = false;
+    hal.clip(nullptr);
+    if (tick && extent <= virt.y) return;  // обновление ничего не нарисовало: границы и кнопки остаются прежними
+    contentH = extent > virt.y ? extent - virt.y + 2 : 0;
+    maxS = contentH > view.h ? contentH - view.h : 0;
+    if (scrollY > maxS) scrollY = maxS;
+    if (scrollY == before) break;  // страница стала короче: перерисовать со сдвигом
+  }
+  int maxS = contentH > view.h ? contentH - view.h : 0;
+  if (!maxS) return;
+  if (scrollMode == 0) {
+    Rect bar{area.x, area.y + area.h - rh(), area.w, rh()};
+    hal.fill(bar, theme.surface, 0);
+    int w = bar.w / 2;
+    button({bar.x + 3, bar.y + 1, w - 4, bar.h - 2}, scrollY > 0 ? "^ Up" : "- Up", scrollY > 0);
+    button({bar.x + w + 1, bar.y + 1, w - 4, bar.h - 2}, scrollY < maxS ? "v Down" : "- Down", scrollY < maxS);
+    return;
+  }
+  Rect up = scrollArrow(view, false), dn = scrollArrow(view, true);
+  hal.fill(up, theme.surface2, 4);
+  hal.fill(dn, theme.surface2, 4);
+  for (int i = 0; i < 4; i++) {  // треугольники
+    hal.fill({up.x + up.w / 2 - i, up.y + up.h / 2 - 3 + i, 2 * i + 1, 1}, scrollY > 0 ? ACCENT : theme.muted, 0);
+    hal.fill({dn.x + dn.w / 2 - i, dn.y + dn.h / 2 + 3 - i, 2 * i + 1, 1}, scrollY < maxS ? ACCENT : theme.muted, 0);
+  }
+  int ty = up.y + up.h + 2, th = dn.y - 2 - ty;
+  if (th > 6) {
+    int thumb = th * view.h / contentH;
+    if (thumb < 6) thumb = 6;
+    hal.fill({up.x + up.w / 2 - 1, ty, 3, th}, theme.surface, 1);
+    hal.fill({up.x + up.w / 2 - 1, ty + (th - thumb) * scrollY / maxS, 3, thumb}, ACCENT, 1);
+  }
+}
+
+void System::tapApp(int x, int y) {
+  App& ap = *apps_[active_];
+  Rect area = appArea();
+  if (!ap.scrollable() || scrollOwner != active_) {
+    ap.tap(*this, area, x, y);
+    return;
+  }
+  Rect view = area;
+  if (scrollMode == 0) view.h -= rh();
+  int maxS = contentH > view.h ? contentH - view.h : 0, step = rh() * 2;
+  auto move = [&](int d) { scrollY += d; if (scrollY < 0) scrollY = 0; if (scrollY > maxS) scrollY = maxS; };
+  if (scrollMode == 0) {
+    if (y >= view.y + view.h) {  // ряд кнопок Up / Down
+      if (maxS) move(x < area.x + area.w / 2 ? -step : step);
+      return;
+    }
+  } else if (maxS) {
+    if (scrollArrow(view, false).has(x, y)) { move(-step); return; }
+    if (scrollArrow(view, true).has(x, y)) { move(step); return; }
+  }
+  if (!view.has(x, y)) return;
+  ap.tap(*this, Rect{view.x, view.y - scrollY, view.w, view.h}, x, y);
 }
 
 }  // namespace mof

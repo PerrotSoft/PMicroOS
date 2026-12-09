@@ -1,3 +1,6 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 #pragma once
 #include <stdio.h>
 #include "api.h"
@@ -37,6 +40,11 @@ class System {
   int brightness = 100, blPin = -1;  // -1 = пин из настроек прошивки
   int sleepSec = 0, tapHz = 1200;
   bool gradient = false;
+  // Длинные страницы (App::scrollable): 1 = стрелки и полоса сбоку, 0 = кнопки Up/Down внизу
+  int scrollMode = 1;
+  int scrollY = 0, contentH = 0, extent = 0, scrollOwner = -1, scrollKey = -1;
+  bool scrolling = false;
+  void touchExtent(int bottom) { if (scrolling && bottom > extent) extent = bottom; }
   std::string wall;  // картинка обоев, "" = нет
   void setWallpaper(const std::string& file);
   int mhz = 0;  // 0 = штатная частота
@@ -118,13 +126,21 @@ class System {
   static int sliderValue(Rect r, int x);
   void check(Rect r, const char* label, bool on);
   void field(Rect r, const char* label, const char* value);
-  Rect line(Rect area, int i) { return {area.x + 3, area.y + (compact() ? 1 : 3) + i * rh(), area.w - 6, rh() - 2}; }
+  Rect line(Rect area, int i) {
+    Rect r{area.x + 3, area.y + (compact() ? 1 : 3) + i * rh(), area.w - 6, rh() - 2};
+    touchExtent(r.y + r.h);
+    return r;
+  }
   void setBrightness(int percent);
   static Rect cell(Rect area, int cols, int rows, int i);
   static int cellAt(Rect area, int cols, int rows, int x, int y);
   void icon(Rect r, const App& a);
   void glyph(Rect r, const unsigned char* bits, uint16_t color);
   Rect appArea();
+  // Прокрутка: страница рисуется в «виртуальном» прямоугольнике, сдвинутом на scrollY, с обрезкой по видимой части
+  void drawApp(bool tick);
+  void tapApp(int x, int y);
+  Rect scrollArrow(Rect view, bool down);
 
   Rect menuRect();
   Rect slot(int k);  // кнопка тачбара, 0 = Пуск

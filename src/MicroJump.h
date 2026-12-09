@@ -1,4 +1,7 @@
-// Jump: платформер для MicroOF. Подключать из скетча после MicroOF_Pico.h, один раз.
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
+// Jump: платформер для MicroOF. Подключать из скетча после PiMicroOS_RP2040.h, один раз.
 // Управление одним пальцем (тач у вас одноточечный):
 //   палец левее/правее героя: бег в ту сторону
 //   палец выше головы героя: прыжок (держите: выше, отпустите раньше: ниже)

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 #include "apps.h"
 #include <stdlib.h>
 #include <algorithm>
@@ -321,6 +324,7 @@ struct Player : App {
   static Rect volume(System& os, Rect a) { return {a.x + 3, a.y + a.h - 2 * os.rh() - 3, a.w - 6, os.rh() - 2}; }
   static Rect seekBar(System& os, Rect a) { return {a.x + 3, a.y + a.h - 3 * os.rh() - 4, a.w - 6, os.rh() - 2}; }
   int seek = 0;  // с какого места начать, проценты
+  int slot = -1;  // канал музыки MM/MIDI, который запустила эта программа
   void seekLabel(char* b, size_t n) const {
     int t = w.rate ? int(uint64_t(w.frames) * seek / 100 / w.rate) : 0;
     snprintf(b, n, "Start %d:%02d", t / 60, t % 60);
@@ -339,7 +343,7 @@ struct Player : App {
       return;
     }
     Rect c = controls(os, a);
-    const char* label[4] = {"<", picture ? "Wallpaper" : os.hal.streaming() && w.bits == 200 ? "Stop" : "Play", ">", "List"};
+    const char* label[4] = {"<", picture ? "Wallpaper" : slot >= 0 && os.hal.streaming(slot) ? "Stop" : "Play", ">", "List"};
     if (picture) {
       Rect view = {a.x, a.y, a.w, a.h - c.h};
       os.hal.fill(view, 0, 0);
@@ -399,19 +403,25 @@ struct Player : App {
     if (k == 2) step(os, 1);
     if (k == 3) file.clear();
     if (k == 1 && picture) { os.setWallpaper(file); os.say("Wallpaper set"); }
-    else if (k == 1 && w.bits == 200 && os.hal.streaming()) { os.hal.streamStop(); note = "Stopped"; }
+    else if (k == 1 && slot >= 0 && os.hal.streaming(slot)) { os.hal.streamStop(slot); note = "Stopped"; }
     else if (k == 1 && w.bits == 200) {
       const char* e = nullptr;
       if (!os.audio()) note = "Sound is off";
       else if (!os.speaker.enabled || !os.speaker.volume) note = "Speaker is muted";
       else if (Source* s = openSynth(os.hal, file, e)) {
         s->seek(seek);
-        note = os.hal.streamStart(s, os.speaker.kind, os.speaker.volume, os.speaker.boost, os.speaker.bits, os.speaker.loop) ? "Playing in background" : "Cannot play here";
+        slot = os.hal.streamStart(s, os.speaker.kind, os.speaker.volume, os.speaker.boost, os.speaker.bits, os.speaker.loop);
+        note = slot >= 0 ? "Playing in background" : "No free channel or cannot play";
       } else note = e ? e : "Bad file";
     }
     else if (k == 1) {
       if (!os.audio()) note = "Sound is off";
       else if (!os.speaker.enabled || !os.speaker.volume) note = "Speaker is muted";
+      else if (os.hal.canStream()) {
+        Source* s = openWavStream(os.hal, file, w, {os.speaker.kind, os.speaker.volume, os.speaker.bits, os.speaker.buffer, os.speaker.boost, os.speaker.loop, seek});
+        slot = s ? os.hal.streamStart(s, os.speaker.kind, os.speaker.volume, os.speaker.boost, os.speaker.bits, false) : -1;
+        note = slot >= 0 ? "Playing in background" : "No free channel or memory";
+      }
       else note = playWav(os.hal, file, w, {os.speaker.kind, os.speaker.volume, os.speaker.bits, os.speaker.buffer, os.speaker.boost, os.speaker.loop, seek}) ? "Done. Hold screen to stop" : "Cannot play here";
     }
   }
@@ -453,7 +463,7 @@ struct Browser : App {
   void reset() override { url.clear(); source.clear(); title.clear(); links.clear(); back.clear(); lines.clear(); css.clear(); top = cols = 0; pageBg = -1; }
   static const char* home() {
     return "<title>Home</title><style>h1{color:#7c3aed} .note{color:gray}</style>"
-           "<h1>MicroOF Web</h1><p>Open an <b>.html</b> file from Files, or type an address.</p>"
+           "<h1>Pi microOS Web</h1><p>Open an <b>.html</b> file from Files, or type an address.</p>"
            "<ul><li><a href=\"about:help\">What works</a></li></ul><p class=\"note\">http needs a board with Wi-Fi.</p>";
   }
   static const char* help() {
@@ -1001,6 +1011,8 @@ struct Settings : App {
   // 0 корень, 1 экран, 2 звук, 3 программы, 4 об устройстве
   int sec = 0, page = 0;
   void reset() override { sec = page = 0; }
+  bool scrollable() const override { return sec >= 4; }  // About, Computer, Power, Network
+  int scrollKey() const override { return sec; }
   static int perPage(System& os, Rect a) { return a.h / os.rh() - 2; }
   static std::vector<std::string> packagesOf(System& os) {
     std::vector<std::string> all = os.hal.list(), v;
@@ -1018,7 +1030,7 @@ struct Settings : App {
     const char* head[8] = {"", "Display", "Sound", "Apps", "About", "Computer", "Power", "Network"};
     os.row(a, 0, head[sec], "< Back");
     if (sec == 1 || sec == 2) {
-      int total = 8, n = pageSize(os, a, total);
+      int total = sec == 1 ? 9 : 8, n = pageSize(os, a, total);
       if (page * n >= total) page = 0;
       for (int r = 1, id = page * n; r <= n && id < total; r++, id++) item(os, a, r, id);
       if (total > n) {
@@ -1048,7 +1060,7 @@ struct Settings : App {
       os.row(a, 2, "Update (BOOTSEL)", "start");
       os.row(a, 3, "Clean temp files", "clean");
     } else {
-      os.row(a, 1, "MicroOF", "Beta 2");
+      os.row(a, 1, MOF_NAME, "v" MOF_VERSION);
       os.row(a, 2, "Arch", os.hal.arch());
       snprintf(b, sizeof b, "%dx%d", os.hal.width(), os.hal.height());
       os.row(a, 3, "Screen", b);
@@ -1213,6 +1225,7 @@ struct Settings : App {
       if (id == 5) os.row(a, r, "Sleep after", b);
       if (id == 6) os.check(os.line(a, r), "Gradient wall", os.gradient);
       if (id == 7) os.row(a, r, "Picture wall", os.wall.empty() ? "none" : Player::title(os.wall).c_str());
+      if (id == 8) os.row(a, r, "Long pages", os.scrollMode ? "scroll" : "buttons");
     } else {
       if (id == 0) os.slider(os.line(a, r), "Volume", os.speaker.volume);
       if (id == 1) os.check(os.line(a, r), "Speaker on", os.speaker.enabled);
@@ -1240,6 +1253,7 @@ struct Settings : App {
       if (id == 4) os.ask(*this, "Backlight GPIO, then enter", "", true);
       if (id == 5) os.sleepSec = os.sleepSec == 0 ? 30 : os.sleepSec == 30 ? 60 : os.sleepSec == 60 ? 300 : 0;
       if (id == 6) os.gradient = !os.gradient;
+      if (id == 8) os.scrollMode = !os.scrollMode;
       if (id == 7) {  // по кругу: нет, затем все картинки
         std::vector<std::string> v = Player::media(os), p;
         for (size_t i = 0; i < v.size(); i++)
@@ -1294,7 +1308,7 @@ struct Settings : App {
     if (r == 0) { sec = 0; return; }
     bool value = x >= a.x + a.w - 62;
     if (sec == 1 || sec == 2) {
-      int total = 8, n = pageSize(os, a, total), id = page * n + r - 1;
+      int total = sec == 1 ? 9 : 8, n = pageSize(os, a, total), id = page * n + r - 1;
       if (total > n && r == n + 1) page = (page + 1) * n >= total ? 0 : page + 1;
       else if (r >= 1 && r <= n && id < total) change(os, a, r, id, x);
     } else if (sec == 6) {
@@ -1576,10 +1590,13 @@ struct Components : App {
       snprintf(b[3], 16, "MOSI: %d", os.sdMosi);
       snprintf(b[4], 16, "MISO: %d", os.sdMiso);
     }
-    std::string st = os.sdStatus.substr(0, (a.w - 8) / 6);
+    size_t per = (a.w - 8) / 6;
+    std::string st = os.sdStatus.substr(0, per), st2 = os.sdStatus.size() > per ? os.sdStatus.substr(per, per) : "";
     Rect top = System::cell(a, 1, 5, 0);
     os.hal.fill(top, os.sd ? ACCENT : os.theme.surface, 5);
-    os.hal.text(top.x + 4, top.y + (top.h - 8) / 2, st.c_str(), os.sd ? WHITE : os.theme.text);
+    int ty = st2.empty() ? top.y + (top.h - 8) / 2 : top.y + (top.h - 22) / 2;
+    os.hal.text(top.x + 4, ty, st.c_str(), os.sd ? WHITE : os.theme.text);
+    if (!st2.empty()) os.hal.text(top.x + 4, ty + 12, st2.c_str(), os.sd ? WHITE : os.theme.text);
     for (int i = 0; i < 5; i++) os.button(System::cell(a, 2, 5, i + 2), b[i]);
     os.button(System::cell(a, 2, 5, 7), "Connect", true);
     os.button(System::cell(a, 2, 5, 8), "< Back");

@@ -1,5 +1,10 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 // MicroOF API: всё, что видят приложения. Железо скрыто за Hal.
 #pragma once
+#define MOF_NAME "Pi microOS"
+#define MOF_VERSION "0.9.2"
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -42,6 +47,7 @@ struct Source {
   virtual bool seek(int percent) = 0;           // 0..99
   virtual uint32_t length() const = 0;          // отсчётов
   virtual int rate() const = 0;
+  virtual void refill() {}  // зовёт первое ядро из poll(): подготовить данные (чтение файла). render() вызывается на втором ядре и файлы не трогает
 };
 
 struct Hal {
@@ -78,10 +84,13 @@ struct Hal {
   virtual bool pcm(const int16_t*, int, int, int) { return false; }
   virtual bool bridge(int) { return true; }  // второй пин динамика в противофазе, -1 = нет
   // Музыка из синтезатора (MM, MIDI): играет в фоне, пока работают программы. s принадлежит платформе
-  virtual bool streamStart(Source* s, int kind, int volume, int boost, int bits, bool loop) { (void)kind; (void)volume; (void)boost; (void)bits; (void)loop; delete s; return false; }
-  virtual void streamStop() {}
-  virtual bool streaming() { return false; }
-  virtual uint32_t streamPos() { return 0; }  // сыграно отсчётов
+  // slot >= 0 — номер музыки (до трёх одновременно), -1 — нет места или ошибка
+  virtual int streamStart(Source* s, int kind, int volume, int boost, int bits, bool loop) { (void)kind; (void)volume; (void)boost; (void)bits; (void)loop; delete s; return -1; }
+  virtual void streamStop(int slot = -1) { (void)slot; }  // -1 = вся музыка
+  virtual bool streaming(int slot = -1) { (void)slot; return false; }
+  virtual void streamPump() {}  // раз за цикл poll(): подкачать данные играющей музыки
+  virtual bool canStream() { return false; }  // true: музыка играет в фоне (wav тоже)
+  virtual uint32_t streamPos(int slot = 0) { (void)slot; return 0; }  // сыграно отсчётов
   virtual bool pcmBlocks() { return true; }  // false: pcm() только ставит звук в очередь
   virtual bool backlightPin(int) { return false; }  // false = пин не годится
   // Выполнить нативный код; false = эта платформа не умеет
@@ -140,6 +149,8 @@ struct App {
   virtual uint16_t color() const = 0;
   virtual const Shape* shapes(int& n) const { n = 0; return nullptr; }
   virtual int ram() const { return 12; }          // КБ, занимаемые запущенной программой
+  virtual bool scrollable() const { return false; }  // страница может быть выше экрана: система добавит прокрутку
+  virtual int scrollKey() const { return 0; }          // при смене значения прокрутка возвращается наверх
   virtual bool fullscreen() const { return false; }  // без тачбара, как на телефоне
   virtual std::string saveState() { return ""; }   // сохраняется при выгрузке из памяти
   virtual void loadState(System&, const std::string&) {}

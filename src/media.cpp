@@ -1,3 +1,6 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 #include "media.h"
 
 namespace mof {
@@ -584,8 +587,12 @@ const int16_t STEP[89] = {7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,
 const int8_t TURN[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 
 // Копит отсчёты, подстраивает под динамик и отдаёт платформе порциями
+struct Sink {  // куда складывать готовые отсчёты вместо Hal::pcm (фоновое воспроизведение)
+  virtual void push(const int16_t* b, int n) = 0;
+};
 struct Output {
   static const int N = 1024;
+  Sink* sink = nullptr;
   Hal& h;
   int rate, kind, volume, n = 0;
   int bits = 0, boost = 100;
@@ -606,6 +613,7 @@ struct Output {
   }
   void flush() {
     if (!n || !ok || stop) { n = 0; return; }
+    if (sink) { sink->push(buf, n); sent += n; n = 0; return; }
     ok = h.pcm(buf, n, rate, bits ? bits : kind == 0 ? 8 : kind == 1 ? 9 : 10);
     sent += n;
     n = 0;
@@ -674,9 +682,10 @@ struct Feed {  // последовательное чтение крупными
     return buf[pos++];
   }
 };
-void playMzf(Output& o, Feed& in, const Wav& w, uint32_t skip) {
+// Перемотка: пропускает целые блоки по 1024 отсчёта, возвращает сколько отсчётов осталось
+uint32_t mzfSeek(Feed& in, const Wav& w, uint32_t skip) {
   uint32_t left = w.frames;
-  while (skip >= 1024 && left > 1024 && !in.end) {  // перемотка: блоки по 1024 отсчёта пропускаем целиком
+  while (skip >= 1024 && left > 1024 && !in.end) {
     int bytes = in.byte();
     bytes |= in.byte() << 8;
     for (int i = 0; i < 6; i++) in.byte();
@@ -684,14 +693,18 @@ void playMzf(Output& o, Feed& in, const Wav& w, uint32_t skip) {
     skip -= 1024;
     left -= 1024;
   }
+  return left;
+}
+// Один блок MZF (до 1024 отсчётов) в приёмник. false = данные кончились или повреждены
+bool mzfBlock(Output& o, Feed& in, const Wav& w, uint32_t& left) {
   int shift = 16 - w.channels, top = (1 << (w.channels - 1)) - 1;
-  while (left && !in.end && o.ok && !o.stop) {
+  if (!left || in.end || !o.ok || o.stop) return false;
     int bytes = in.byte();
     bytes |= in.byte() << 8;
     int k = in.byte(), order = in.byte();
     int a = in.byte(); a |= in.byte() << 8;
     int b = in.byte(); b |= in.byte() << 8;
-    if (in.end || k > 15 || order > 2) break;
+    if (in.end || k > 15 || order > 2) return false;
     int p1 = int16_t(a), p2 = int16_t(b), acc = 0, n = 0, used = 0;
     auto bit = [&]() {
       if (!n) {
@@ -724,7 +737,11 @@ void playMzf(Output& o, Feed& in, const Wav& w, uint32_t skip) {
       o.put(s * (1 << shift));
     }
     while (used < bytes && !in.end) { in.byte(); used++; }
-  }
+  return true;
+}
+void playMzf(Output& o, Feed& in, const Wav& w, uint32_t skip) {
+  uint32_t left = mzfSeek(in, w, skip);
+  while (mzfBlock(o, in, w, left)) {}
 }
 }  // namespace
 
@@ -776,6 +793,142 @@ bool playWav(Hal& h, const std::string& file, const Wav& w, const Play& p) {
   delete[] raw;
   delete o;
   return ok;
+}
+
+// ---------- Фоновое воспроизведение ----------
+namespace {
+struct WavStream : Source, Sink {
+  static const int CAP = 8192;
+  Hal& h;
+  std::string file;
+  Wav w;
+  Play p;
+  Output out;
+  int16_t* ring;
+  volatile uint32_t head = 0, tail = 0;
+  uint8_t* raw;
+  int want, unit;
+  bool done = false;
+  uint32_t at = 0, left = 0, mzfLeft = 0, startAt = 0, startSkip = 0;
+  Decoder d;
+  Feed* feed = nullptr;
+  uint32_t produced = 0;
+
+  static int unitOf(const Wav& w) { return w.bits <= 4 ? w.block : w.bits == 100 ? 1 : w.channels * w.bits / 8; }
+  WavStream(Hal& hh, const std::string& f, const Wav& ww, const Play& pp)
+      : h(hh), file(f), w(ww), p(pp), out(hh, ww.rate, pp.kind, pp.volume) {
+    out.bits = pp.bits;
+    out.boost = pp.boost;
+    out.sink = this;
+    unit = unitOf(w);
+    if (unit < 1) unit = 1;
+    int perUnit = w.bits == 1 ? 8 : w.bits <= 4 ? (unit - 4) * (8 / w.bits) + 1 : 1;  // отсчётов в одной единице
+    if (perUnit < 1) perUnit = 1;
+    int units = 2048 / perUnit;
+    want = (units < 1 ? 1 : units) * unit;
+    if (want > 8192) want = unit;
+    if (w.bits == 100) want = 1024;  // MZF: чтение кусками, блоки разбирает Feed
+    ring = new int16_t[CAP];
+    raw = new uint8_t[want];
+    rewind(p.start);
+  }
+  ~WavStream() override {
+    delete feed;
+    delete[] raw;
+    delete[] ring;
+    h.closeRead();
+  }
+  void rewind(int percent) {
+    percent = percent < 0 ? 0 : percent > 99 ? 99 : percent;
+    startSkip = uint32_t(uint64_t(w.frames) * percent / 100);
+    startAt = uint32_t(uint64_t(w.bytes) * percent / 100) / unit * unit;
+    restart(startAt, startSkip);
+  }
+  void restart(uint32_t byteAt, uint32_t skipFrames) {
+    delete feed;
+    feed = nullptr;
+    d = Decoder();
+    done = false;
+    produced = 0;
+    if (w.bits == 100) {
+      feed = new Feed(h, file, raw, want, w.data);
+      mzfLeft = mzfSeek(*feed, w, skipFrames);
+    } else {
+      at = byteAt;
+      left = w.frames - skipFrames;
+    }
+  }
+  void push(const int16_t* b, int n) override {
+    for (int i = 0; i < n; i++) {
+      ring[head % CAP] = b[i];
+      head = head + 1;
+    }
+  }
+  int render(int16_t* o, int n) override {  // второе ядро: только кольцо
+    int got = 0;
+    while (got < n && tail != head) {
+      o[got++] = ring[tail % CAP];
+      tail = tail + 1;
+    }
+    if (got) return got;
+    if (done) return 0;
+    for (int i = 0; i < n; i++) o[i] = 0;  // данные не успели: тишина, пока не подкачаем
+    return n;
+  }
+  bool seek(int percent) override {  // только до запуска (из первого ядра)
+    head = tail = 0;
+    out.n = 0;
+    rewind(percent);
+    return true;
+  }
+  uint32_t length() const override { return w.frames; }
+  int rate() const override { return w.rate; }
+  void finish() {
+    out.flush();
+    if (p.loop && produced > 0) restart(startAt, startSkip);
+    else done = true;
+  }
+  void refill() override {
+    for (int i = 0; i < 2 && !done && CAP - int(head - tail) >= 3072; i++) step();
+  }
+  void step() {
+    if (w.bits == 100) {
+      uint32_t before = out.sent;
+      bool ok = mzfBlock(out, *feed, w, mzfLeft);
+      out.flush();
+      produced += out.sent - before;
+      if (!ok) finish();
+      return;
+    }
+    if (!left || at >= w.bytes) return finish();
+    int ask = uint32_t(want) > w.bytes - at ? int(w.bytes - at) : want;
+    int got = h.readAt(file, w.data + at, raw, ask);
+    if (got <= 0) return finish();
+    at += got;
+    uint32_t before = out.sent + out.n;
+    if (w.bits == 1) {
+      for (int i = 0; i < got * 8 && left; i++, left--) d.bit(out, (raw[i / 8] >> (i & 7)) & 1);
+    } else if (w.bits <= 4) {
+      for (int i = 0; i + 4 < got && left; i += unit) d.block(out, raw + i, got - i < unit ? got - i : unit, w.bits, left);
+    } else {
+      for (int i = 0; i + unit <= got && left; i += unit, left--) {
+        const uint8_t* q = raw + i;
+        int v = w.bits == 8 ? (q[0] - 128) * 256 : int16_t(q[0] | q[1] << 8);
+        if (w.channels == 2) v = (v + (w.bits == 8 ? (q[1] - 128) * 256 : int16_t(q[2] | q[3] << 8))) / 2;
+        out.put(v);
+      }
+    }
+    out.flush();
+    produced += out.sent + out.n - before;
+    if (got < ask) finish();
+  }
+};
+}  // namespace
+
+Source* openWavStream(Hal& h, const std::string& file, const Wav& w, const Play& p) {
+  int free = h.freeRam();
+  if (free >= 0 && free < 48) return nullptr;  // кольцо 16 КБ + буферы
+  return new WavStream(h, file, w, p);
 }
 
 }  // namespace mof

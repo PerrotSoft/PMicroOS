@@ -1,9 +1,17 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 // Собственный драйвер экрана (ILI9341 / ST7735) и тача XPT2046 на общем SPI0.
 // Никаких сторонних библиотек и User_Setup.h: все настройки в MicroOF.ino.
 #pragma once
 #include <Arduino.h>
 #include <SPI.h>
 #include "font_aa.h"
+
+// Запись готовых байт в SPI: платформа может заменить на более быструю (DMA, writeBytes)
+#ifndef MOF_SPI_WRITE
+#define MOF_SPI_WRITE(buf, n) SPI.transfer((buf), nullptr, (n))
+#endif
 
 class Display {
   int w = 0, h = 0;
@@ -95,7 +103,7 @@ class Display {
     }
     begin(MOF_TFT_CS, MOF_TFT_HZ);
     window(x, y, ww, hh);
-    for (int r = 0; r < hh; r++) SPI.transfer(line, nullptr, 2 * ww);
+    for (int r = 0; r < hh; r++) MOF_SPI_WRITE(line, 2 * ww);
     end(MOF_TFT_CS);
   }
 
@@ -170,7 +178,7 @@ class Display {
         line[2 * i] = p[i] >> 8;
         line[2 * i + 1] = p[i] & 255;
       }
-      SPI.transfer(line, nullptr, 2 * ww);
+      MOF_SPI_WRITE(line, 2 * ww);
     }
     end(MOF_TFT_CS);
   }

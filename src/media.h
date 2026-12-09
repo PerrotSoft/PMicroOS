@@ -1,3 +1,6 @@
+// Copyright (c) 2026 порошок (microcom).
+// Licensed under CC BY-NC-SA 4.0 + Zero-Monetization Clause (see LICENSE file).
+// STRICTLY PROHIBITED: Any commercial use, ads, donations, or claiming authorship.
 // Картинки (BMP, PNG, JPEG) и звук (WAV). Файлы читаются кусками, целиком в память не грузятся.
 #pragma once
 #include "api.h"
@@ -17,5 +20,8 @@ struct Play {
   int start = 0;  // с какого места играть, проценты 0..99
 };
 bool playWav(Hal& h, const std::string& file, const Wav& w, const Play& p);
+// Фоновое воспроизведение: источник для Hal::streamStart. Файл читает первое ядро (refill), второе только забирает отсчёты.
+// loop внутри Play обрабатывается самим источником; nullptr, если не хватает памяти
+Source* openWavStream(Hal& h, const std::string& file, const Wav& w, const Play& p);
 
 }  // namespace mof
